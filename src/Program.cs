@@ -49,6 +49,8 @@ internal sealed class TrayContext : ApplicationContext
     private readonly ArrangeShortcuts _arrangeShortcuts;
     private ArrangeSettingsForm? _arrangeSettingsDialog;
     private bool _arrangeSettingsPending;
+    private volatile HotkeyForm? _hotkeyDialog;
+    private bool _hotkeyDialogPending;
     private ContextMenuStrip _menu = new();
     private int _currentIndex = -1;
 
@@ -72,8 +74,8 @@ internal sealed class TrayContext : ApplicationContext
         RebuildMenu();
 
         _ = _sync.Handle; // force the handle to exist so BeginInvoke actually works
-        _arrangeShortcuts = new ArrangeShortcuts(OnArrangeShortcut);
-        var unavailable = _arrangeShortcuts.Apply(_state.Settings.ArrangeShortcuts);
+        _arrangeShortcuts = new ArrangeShortcuts(OnArrangeShortcut, OnArrangeHotkey);
+        var unavailable = _arrangeShortcuts.Apply(_state.Settings.ArrangeShortcuts, _state.Settings.ArrangeHotkeys);
         if (unavailable.Count > 0) Notify("Arrangement shortcuts unavailable", string.Join("\n", unavailable));
 
         _settle.Tick += (_, _) => OnSettle();   // fires once cycling pauses; see Cycle()
@@ -117,6 +119,15 @@ internal sealed class TrayContext : ApplicationContext
         {
             _diagWritten = true;
             try { File.WriteAllText(Path.Combine(AppState.Dir, "diag.txt"), "keyboard listener IS receiving keys\n"); } catch { }
+        }
+
+        // While the "set a shortcut" window is open, every key belongs to it: no double-tap
+        // flip popping the picker over it, and Ctrl+Alt+Shift+L/Q/W reach it so it can say
+        // those are taken, rather than locking or flipping behind it.
+        if (_hotkeyDialog != null)
+        {
+            _ctrlHeld = false; _lastCtrlTapTick = 0;
+            return false;
         }
 
         // While the card picker is open, its keys (Esc, 1–9) arrive here — the overlay is a
@@ -761,20 +772,22 @@ internal sealed class TrayContext : ApplicationContext
         List<LiveWindow> all;
         try { all = WindowManager.GetAltTabWindows(); } catch { all = new List<LiveWindow>(); }
 
-        ToolStripMenuItem WithShapes(string label, int count, Func<Arrange.Shape, Action> run)
+        // "name" is what a shortcut made from this entry gets called ("Windows Terminal Host"),
+        // which isn't always the menu text ("All Google Chrome windows").
+        ToolStripMenuItem WithShapes(string label, int count, string name, string? process, string? profileKey = null)
         {
             var item = new ToolStripMenuItem($"{label}  ({count} window{(count == 1 ? "" : "s")})");
-            item.DropDownItems.Add("Grid", null, (_, _) => run(Arrange.Shape.Grid)());
-            item.DropDownItems.Add("Side by side", null, (_, _) => run(Arrange.Shape.SideBySide)());
-            item.DropDownItems.Add("Stacked", null, (_, _) => run(Arrange.Shape.Stacked)());
-            item.DropDownItems.Add("Cascade", null, (_, _) => run(Arrange.Shape.Cascade)());
+            foreach (var shape in new[] { Arrange.Shape.Grid, Arrange.Shape.SideBySide, Arrange.Shape.Stacked, Arrange.Shape.Cascade })
+                item.DropDownItems.Add(ShapeItem(ArrangeHotkey.ShapeName(shape), name, process, profileKey, shape));
+            item.DropDownItems.Add(new ToolStripSeparator());
+            item.DropDownItems.Add(new ToolStripMenuItem("Right-click a shape to set a shortcut") { Enabled = false });
             return item;
         }
 
-        ToolStripMenuItem AppItem(string label, string? process, int count) =>
-            WithShapes(label, count, shape => () => StartArrange(process, shape));
+        ToolStripMenuItem AppItem(string label, string name, string? process, int count) =>
+            WithShapes(label, count, name, process);
 
-        root.DropDownItems.Add(AppItem("All windows", null, all.Count));
+        root.DropDownItems.Add(AppItem("All windows", "All windows", null, all.Count));
         root.DropDownItems.Add(new ToolStripSeparator());
 
         var groups = all.Where(w => w.Process.Length > 0)
@@ -799,18 +812,17 @@ internal sealed class TrayContext : ApplicationContext
                 // every window — a lone profile entry underneath would just be the same thing twice.
                 if (profiles is not { Count: >= 2 })
                 {
-                    root.DropDownItems.Add(AppItem(appLabel, g.Key, g.Count()));
+                    root.DropDownItems.Add(AppItem(appLabel, appLabel, g.Key, g.Count()));
                     continue;
                 }
 
                 var appRoot = new ToolStripMenuItem($"{appLabel}  ({g.Count()} windows)");
-                appRoot.DropDownItems.Add(AppItem($"All {appLabel} windows", g.Key, g.Count()));
+                appRoot.DropDownItems.Add(AppItem($"All {appLabel} windows", appLabel, g.Key, g.Count()));
                 appRoot.DropDownItems.Add(new ToolStripSeparator());
                 foreach (var p in profiles)
                 {
-                    string key = p.Key;
                     appRoot.DropDownItems.Add(WithShapes(p.Label, p.Windows.Count,
-                        shape => () => StartArrange(g.Key, shape, key)));
+                        $"{appLabel} — {p.Label}", g.Key, p.Key));
                 }
                 root.DropDownItems.Add(appRoot);
             }
@@ -820,11 +832,133 @@ internal sealed class TrayContext : ApplicationContext
         var undo = new ToolStripMenuItem("Undo last arrange") { Enabled = Arrange.HasUndo };
         undo.Click += (_, _) => StartUndoArrange();
         root.DropDownItems.Add(undo);
+
+        // Every shortcut the user has made, whether or not its app is open right now — the one
+        // place to run, change or remove a shortcut for something that's currently closed.
+        var hotkeys = _state.Settings.ArrangeHotkeys;
+        if (hotkeys.Count > 0)
+        {
+            var mine = new ToolStripMenuItem("Your shortcuts");
+            foreach (var h in hotkeys)
+                mine.DropDownItems.Add(ShapeItem($"{h.Label}: {h.ShapeText}", h.Label,
+                    h.Process.Length == 0 ? null : h.Process, h.Profile.Length == 0 ? null : h.Profile, h.Shape));
+            mine.DropDownItems.Add(new ToolStripSeparator());
+            mine.DropDownItems.Add(new ToolStripMenuItem("Right-click one to change or remove it") { Enabled = false });
+            root.DropDownItems.Add(mine);
+        }
         root.DropDownItems.Add("Arrangement settings…", null, (_, _) => ShowArrangeSettings());
     }
 
+    // ---- Your own arrange shortcuts (right-click a shape in the Arrange windows menu) ----
+
+    private ArrangeHotkey? FindHotkey(string? process, string? profileKey, Arrange.Shape shape) =>
+        _state.Settings.ArrangeHotkeys.FirstOrDefault(h => h.IsFor(process, profileKey, shape));
+
+    /// <summary>One clickable shape. Left-click arranges, exactly as before. Right-click opens
+    /// the "set a keyboard shortcut" window for that same app + shape; once it has a shortcut,
+    /// the keys show beside it.</summary>
+    private ToolStripMenuItem ShapeItem(string text, string name, string? process, string? profileKey, Arrange.Shape shape)
+    {
+        // Same trap as the layout names above: Click fires for the RIGHT button too, so the
+        // press is remembered and that Click is skipped — otherwise a right-click would arrange
+        // the windows AND open the shortcut window.
+        bool rightClick = false;
+        var item = new ToolStripMenuItem(text, null, (_, _) =>
+        {
+            if (rightClick) { rightClick = false; return; }
+            StartArrange(process, shape, profileKey);
+        })
+        {
+            ShortcutKeyDisplayString = FindHotkey(process, profileKey, shape)?.KeysText
+        };
+        item.MouseDown += (_, e) => rightClick = e.Button == MouseButtons.Right;
+        item.MouseLeave += (_, _) => rightClick = false;   // pressed here, released elsewhere
+        item.MouseUp += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Right) ShowHotkeyDialog(name, process, profileKey, shape);
+        };
+        return item;
+    }
+
+    private void ShowHotkeyDialog(string name, string? process, string? profileKey, Arrange.Shape shape)
+    {
+        if (_hotkeyDialog is { IsDisposed: false } existing) { existing.ShowInFront(); return; }
+        if (_hotkeyDialogPending) return;
+        _hotkeyDialogPending = true;
+        // As with the settings window: let the menu finish closing before a modal window opens.
+        _menu.Close(ToolStripDropDownCloseReason.ItemClicked);
+        Run(() =>
+        {
+            _hotkeyDialogPending = false;
+            OpenHotkeyDialog(name, process, profileKey, shape);
+        });
+    }
+
+    private void OpenHotkeyDialog(string name, string? process, string? profileKey, Arrange.Shape shape)
+    {
+        var settings = _state.Settings;
+        var current = FindHotkey(process, profileKey, shape);
+        // Switch every shortcut off while the window is open, so pressing one that's already in
+        // use is captured there (and can be reassigned) instead of arranging windows behind it.
+        _arrangeShortcuts.Suspend();
+        try
+        {
+            using var dialog = new HotkeyForm(name, ArrangeHotkey.ShapeName(shape),
+                current?.Modifiers ?? 0, current?.Vk ?? 0,
+                (modifiers, vk) => HotkeyConflict(modifiers, vk, current));
+            _hotkeyDialog = dialog;
+            if (dialog.ShowDialog(_sync) != DialogResult.OK) return;
+
+            if (current != null) settings.ArrangeHotkeys.Remove(current);
+            ArrangeHotkey? added = null;
+            if (!dialog.RemoveRequested)
+            {
+                added = new ArrangeHotkey
+                {
+                    Process = process ?? "", Profile = profileKey ?? "", Label = name,
+                    Shape = shape, Modifiers = dialog.Modifiers, Vk = dialog.Vk
+                };
+                settings.ArrangeHotkeys.Add(added);
+            }
+            _state.Save();
+            LogFlip(added != null
+                ? $"shortcut: {added.KeysText} -> {added.ShapeText} \"{name}\""
+                : $"shortcut: removed {current?.KeysText} ({ArrangeHotkey.ShapeName(shape)} \"{name}\")");
+            OsdForm.Flash(added != null ? added.KeysText : "Shortcut removed",
+                added != null ? $"{name}: {added.ShapeText}" : $"{name}: {ArrangeHotkey.ShapeName(shape)}");
+        }
+        finally
+        {
+            _hotkeyDialog = null;
+            // Always switch the shortcuts back on — saved, removed or cancelled.
+            var unavailable = _arrangeShortcuts.Apply(settings.ArrangeShortcuts, settings.ArrangeHotkeys);
+            if (unavailable.Count > 0) LogFlip("shortcut: could not register " + string.Join(" | ", unavailable));
+        }
+    }
+
+    /// <summary>What in THIS app already uses these keys, worded for the shortcut window — or
+    /// null if nothing does. "current" is the shortcut being edited, which may keep its keys.</summary>
+    private string? HotkeyConflict(int modifiers, int vk, ArrangeHotkey? current)
+    {
+        const int all = ArrangeHotkey.ModCtrl | ArrangeHotkey.ModAlt | ArrangeHotkey.ModShift;
+        if (modifiers == all && ((uint)vk == VK_L || (uint)vk == VK_Q || (uint)vk == VK_W))
+            return "This app already uses that one to lock or flip your layouts. Try another.";
+        string? choice = ArrangeShortcuts.EnabledChoiceUsing(_state.Settings.ArrangeShortcuts, modifiers, vk);
+        if (choice != null)
+            return $"Already in use: “{choice}”. Switch that off in Arrangement settings, or try another.";
+        var other = _state.Settings.ArrangeHotkeys.FirstOrDefault(h => h != current && h.Modifiers == modifiers && h.Vk == vk);
+        return other == null ? null : $"You already use that for “{other.Label}: {other.ShapeText}”. Try another.";
+    }
+
+    private void OnArrangeHotkey(ArrangeHotkey hotkey) =>
+        StartArrange(hotkey.Process.Length == 0 ? null : hotkey.Process, hotkey.Shape,
+            hotkey.Profile.Length == 0 ? null : hotkey.Profile);
+
     private void ShowArrangeSettings()
     {
+        // One window at a time: saving settings switches the shortcuts back on, which must not
+        // happen underneath the "set a shortcut" window while it is still collecting keys.
+        if (_hotkeyDialog is { IsDisposed: false } shortcutWindow) { shortcutWindow.ShowInFront(); return; }
         if (_arrangeSettingsDialog is { IsDisposed: false } existing)
         {
             existing.ShowInFront();
@@ -852,7 +986,7 @@ internal sealed class TrayContext : ApplicationContext
             if (dialog.ShowDialog(_sync) != DialogResult.OK) return;
             dialog.Apply(_state.Settings);
             _state.Save();
-            var unavailable = _arrangeShortcuts.Apply(_state.Settings.ArrangeShortcuts);
+            var unavailable = _arrangeShortcuts.Apply(_state.Settings.ArrangeShortcuts, _state.Settings.ArrangeHotkeys);
             RebuildMenu();
             if (unavailable.Count > 0)
                 MessageBox.Show("Settings saved. These shortcuts are already used by another app and could not be enabled:\n\n" +
@@ -1465,7 +1599,10 @@ internal sealed class TrayContext : ApplicationContext
             "(or All windows) and a shape — Grid, Side by side, Stacked, or Cascade. Arranging " +
             "an app minimizes everything else so you see just that app; \"Undo last arrange\" " +
             "puts it all back. Arranging is temporary — it doesn't change any layout. Like the " +
-            "look? Lock it as a layout (or right-click a layout name to update one).\n\n" +
+            "look? Lock it as a layout (or right-click a layout name to update one).\n" +
+            "Use one a lot? Right-click the shape (say, Windows Terminal → Side by side) and press " +
+            "the keys you want. From then on those keys arrange that app that way from anywhere. " +
+            "\"Your shortcuts\" in the same menu lists them — right-click one to change or remove it.\n\n" +
             "STARTING UP:\n" +
             "Settings → \"Start with Windows\" puts the tray icon (and the hotkeys) back on their " +
             "own every time you sign in. It doesn't reopen your apps — use \"Open apps + arrange\" " +

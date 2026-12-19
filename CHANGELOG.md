@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.12.2 — 2026-12-19 (local build)
+
+- **Make your own arrange shortcuts.** In the tray menu, open Arrange windows, pick an app (or
+  All windows, or a browser profile) and **right-click a shape** — Grid, Side by side, Stacked or
+  Cascade. A small window asks you to press the keys you want. From then on those keys arrange
+  that app in that shape from anywhere, no menu needed.
+- The keys show beside the shape in the menu. Right-click the shape again to change the keys or
+  remove the shortcut.
+- New **Your shortcuts** entry in the Arrange windows menu lists every shortcut you have made,
+  including ones for apps that are closed right now. Click one to run it; right-click to change
+  or remove it.
+- The window refuses combinations that would cause trouble and says why: keys another program
+  already holds, keys this app already uses, and plain typing keys such as Ctrl+C.
+- Left-click on a shape arranges exactly as before.
+
 ## 0.12.1 — 2026-10-08 (local build)
 
 - Settings open after the tray menu finishes closing, with a permanent window owner and explicit foreground placement. Repeat clicks bring the existing settings window forward.

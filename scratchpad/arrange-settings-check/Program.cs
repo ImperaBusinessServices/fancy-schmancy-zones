@@ -9,6 +9,12 @@ internal static class Check
     [STAThread]
     static void Main()
     {
+        // FIRST, before anything can save: send the app's data folder somewhere disposable, so
+        // the real save code can run without ever touching the real layouts.json.
+        string sandbox = Path.Combine(Path.GetTempPath(), "fsz-check-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(sandbox);
+        Environment.SetEnvironmentVariable("FSZ_DATA_DIR", sandbox);
+        Require(AppState.Dir == sandbox && AppState.FilePath.StartsWith(sandbox), "data folder is sandboxed");
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         var work = new Rectangle(-1600, 0, 1600, 900);
@@ -75,6 +81,7 @@ internal static class Check
         form.Hide();
         form.Dispose();
         CheckMenuOpening();
+        HotkeyChecks.Run(sandbox);
         Console.WriteLine("PASS: grid, preferences, themes, layout bounds, visible Save/Cancel, and increased display scaling. No live windows arranged.");
     }
     static void CheckMenuOpening()
@@ -141,5 +148,5 @@ internal static class Check
             CheckBounds(child);
         }
     }
-    static void Require(bool passed, string name) { if (!passed) throw new Exception(name); }
+    internal static void Require(bool passed, string name) { if (!passed) throw new Exception(name); }
 }

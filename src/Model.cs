@@ -44,6 +44,69 @@ public enum FlipMode
     PickCards
 }
 
+/// <summary>
+/// A keyboard shortcut the user made by right-clicking a shape in the Arrange windows menu:
+/// "these keys arrange THAT app (or browser profile, or all windows) in THAT shape".
+/// </summary>
+public sealed class ArrangeHotkey
+{
+    public const int ModAlt = 1, ModCtrl = 2, ModShift = 4;   // RegisterHotKey's own flags
+
+    // What to arrange. Process "" = all windows; Profile "" = the whole app. Profile is the
+    // browser profile's group key (see BrowserProfiles.ProfileOf), stable across restarts.
+    public string Process { get; set; } = "";
+    public string Profile { get; set; } = "";
+
+    // What the menu called it when the shortcut was made ("Windows Terminal Host"), so it can
+    // still be listed and removed when that app isn't open.
+    public string Label { get; set; } = "";
+
+    public Arrange.Shape Shape { get; set; }
+    public int Modifiers { get; set; }
+    public int Vk { get; set; }
+
+    [JsonIgnore] public string KeysText => Describe(Modifiers, Vk);
+    [JsonIgnore] public string ShapeText => ShapeName(Shape);
+
+    public bool IsFor(string? process, string? profile, Arrange.Shape shape) =>
+        Shape == shape
+        && string.Equals(Process, process ?? "", StringComparison.OrdinalIgnoreCase)
+        && Profile == (profile ?? "");
+
+    public static string ShapeName(Arrange.Shape shape) => shape switch
+    {
+        Arrange.Shape.SideBySide => "Side by side",
+        _ => shape.ToString()
+    };
+
+    /// <summary>"Ctrl+Alt+1" — the same style the rest of the app uses for its shortcuts.</summary>
+    public static string Describe(int modifiers, int vk)
+    {
+        var parts = new List<string>();
+        if ((modifiers & ModCtrl) != 0) parts.Add("Ctrl");
+        if ((modifiers & ModAlt) != 0) parts.Add("Alt");
+        if ((modifiers & ModShift) != 0) parts.Add("Shift");
+        parts.Add(KeyName(vk));
+        return string.Join("+", parts);
+    }
+
+    public static string KeyName(int vk) => vk switch
+    {
+        >= 0x30 and <= 0x39 => ((char)vk).ToString(),          // 0-9
+        >= 0x41 and <= 0x5A => ((char)vk).ToString(),          // A-Z
+        >= 0x70 and <= 0x87 => "F" + (vk - 0x6F),              // F1-F24
+        >= 0x60 and <= 0x69 => "Num " + (vk - 0x60),           // number pad 0-9
+        0x6A => "Num *", 0x6B => "Num +", 0x6D => "Num -", 0x6E => "Num .", 0x6F => "Num /",
+        0x08 => "Backspace", 0x09 => "Tab", 0x0D => "Enter", 0x1B => "Esc", 0x20 => "Space",
+        0x21 => "Page Up", 0x22 => "Page Down", 0x23 => "End", 0x24 => "Home",
+        0x25 => "Left", 0x26 => "Up", 0x27 => "Right", 0x28 => "Down",
+        0x2D => "Insert", 0x2E => "Delete", 0x13 => "Pause",
+        0xBA => ";", 0xBB => "=", 0xBC => ",", 0xBD => "-", 0xBE => ".", 0xBF => "/", 0xC0 => "`",
+        0xDB => "[", 0xDC => "\\", 0xDD => "]", 0xDE => "'",
+        _ => "Key " + vk
+    };
+}
+
 /// <summary>User-adjustable app behavior, persisted alongside layouts.</summary>
 public sealed class AppSettings
 {
@@ -51,6 +114,9 @@ public sealed class AppSettings
     public bool ArrangeGridDownFirst { get; set; } = false;
     public string ArrangeTarget { get; set; } = "all";
     public List<string> ArrangeShortcuts { get; set; } = new();
+
+    // Shortcuts made by right-clicking a shape in the Arrange windows menu.
+    public List<ArrangeHotkey> ArrangeHotkeys { get; set; } = new();
 
     // When on, layouts remember which Chrome/Edge profile each browser window used, and
     // reopen/match that same profile. Turn off to treat all browser windows generically
@@ -106,8 +172,12 @@ public sealed class AppState
         Converters = { new JsonStringEnumConverter() }
     };
 
+    // FSZ_DATA_DIR points the whole app at another folder. It exists so the automated checks
+    // can run the real save code without ever touching the user's real layouts.
     public static string Dir =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "FancySchmancyZones");
+        Environment.GetEnvironmentVariable("FSZ_DATA_DIR") is { Length: > 0 } overrideDir
+            ? overrideDir
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "FancySchmancyZones");
 
     public static string FilePath => Path.Combine(Dir, "layouts.json");
 

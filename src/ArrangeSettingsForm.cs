@@ -87,6 +87,8 @@ internal sealed class ArrangeSettingsForm : Form
                 Checked = settings.ArrangeShortcuts.Contains(choice.Key), Margin = new Padding(3, 0, 3, 12) };
             _shortcuts.Add((choice.Key, box)); shortcutPanel.Controls.Add(box);
         }
+        shortcutPanel.Controls.Add(new Label { Text = "Want your own? Right-click any shape in the Arrange windows menu.",
+            AutoSize = true, MaximumSize = new Size(300, 0), Name = "hint", Margin = new Padding(3, 4, 3, 0) });
         var buttons = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
             FlowDirection = FlowDirection.RightToLeft, Anchor = AnchorStyles.Right, Margin = new Padding(0, 20, 0, 0) };
         var save = new Button { Text = "Save", Name = "primary", DialogResult = DialogResult.OK,
